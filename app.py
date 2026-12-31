@@ -1,26 +1,37 @@
+"""
+Weekly Proficiency Grades Tracking — redesigned: all controls moved from the
+sidebar to a professional top bar (sidebar hidden), lazy heavy imports,
+bounded caching and render limits. All features, data, storage and
+credentials preserved exactly from the original app.
+"""
 import streamlit as st
 import pandas as pd
 from datetime import date, datetime, timedelta
 import io
 import copy
 import urllib.parse
-import requests
+import importlib.util
 
-try:
+_PLOTLY_AVAILABLE = importlib.util.find_spec("plotly") is not None
+
+@st.cache_resource(show_spinner=False)
+def get_px():
+    """تحميل Plotly كسولاً عند فتح صفحة التقارير فقط لتسريع بدء التشغيل"""
+    if not _PLOTLY_AVAILABLE:
+        return None
     import plotly.express as px
-    import plotly.graph_objects as go
-    _PLOTLY_AVAILABLE = True
-except ImportError:
-    _PLOTLY_AVAILABLE = False
+    return px
+
+@st.cache_resource(show_spinner=False)
+def get_http_session():
+    """جلسة HTTP واحدة معاد استخدامها لإرسال الرسائل"""
+    import requests
+    return requests.Session()
 
 ### =========================================================
 ### 0. ربط قاعدة البيانات السحابية الدائمة (Supabase Cloud)
 ### =========================================================
-try:
-    from supabase import create_client, Client
-    _SUPABASE_LIB = True
-except Exception:
-    _SUPABASE_LIB = False
+_SUPABASE_LIB = importlib.util.find_spec("supabase") is not None
 
 @st.cache_resource(show_spinner=False)
 def get_supabase():
@@ -45,6 +56,7 @@ def get_supabase():
         clean_key = str(key).strip().strip('"').strip("'")
         if not clean_url or not clean_key:
             return None
+        from supabase import create_client
         return create_client(clean_url, clean_key)
     except Exception:
         return None
@@ -56,13 +68,13 @@ def supabase_ready():
 ### 1. دوال قاعدة البيانات (Supabase Integration)
 ### =========================================================
 
-@st.cache_data(ttl=15, show_spinner=False)
+@st.cache_data(ttl=60, max_entries=64, show_spinner=False)
 def fetch_all_grades_db(term, week):
     sb = get_supabase()
     if sb is None:
         return []
     try:
-        res = sb.table("thaghr_grades").select("student_id, term, week, score, is_absent").eq("term", term).eq("week", week).execute()
+        res = sb.table("thaghr_grades").select("student_id, term, week, score, is_absent").eq("term", term).eq("week", week).limit(500).execute()
         return res.data or []
     except Exception:
         return []
@@ -91,15 +103,15 @@ def save_grades_to_db(term, week, grades_list):
         st.error(f"حدث خطأ أثناء حفظ الدرجات: {ex}")
         return False
     finally:
-        st.cache_data.clear()
+        fetch_all_grades_db.clear()
 
-@st.cache_data(ttl=30, show_spinner=False)
+@st.cache_data(ttl=120, max_entries=8, show_spinner=False)
 def fetch_student_phones_db():
     sb = get_supabase()
     if sb is None:
         return {}
     try:
-        res = sb.table("thaghr_students_info").select("student_id, phone").execute()
+        res = sb.table("thaghr_students_info").select("student_id, phone").limit(500).execute()
         out = {}
         for r in (res.data or []):
             if r.get("phone"):
@@ -122,7 +134,7 @@ def update_student_phone_db(student_id, new_phone):
         st.error(f"خطأ في تحديث رقم الجوال: {ex}")
         return False
     finally:
-        st.cache_data.clear()
+        fetch_student_phones_db.clear()
 
 def delete_student_from_db(student_id):
     sb = get_supabase()
@@ -136,7 +148,8 @@ def delete_student_from_db(student_id):
         st.error(f"خطأ أثناء حذف الطالب من قاعدة البيانات: {ex}")
         return False
     finally:
-        st.cache_data.clear()
+        fetch_all_grades_db.clear()
+        fetch_student_phones_db.clear()
 
 ### =========================================================
 ### 2. دوال إرسال الرسائل (Mora SMS + WhatsApp Gateway API)
@@ -144,7 +157,7 @@ def delete_student_from_db(student_id):
 
 def send_whatsapp_direct_api(phone, message, instance_id="", api_token=""):
     if not api_token or not instance_id:
-        return False, "يرجى إدخال Instance ID و API Token الخاص بخدمة WhatsApp Gateway في القائمة الجانبية."
+        return False, "يرجى إدخال Instance ID و API Token الخاص بخدمة WhatsApp Gateway في إعدادات البوابات والرسائل أعلى الصفحة."
     
     phone_clean = str(phone).strip().replace("+", "").replace(" ", "").replace("-", "")
     if phone_clean.startswith("05"):
@@ -160,7 +173,7 @@ def send_whatsapp_direct_api(phone, message, instance_id="", api_token=""):
     }
     headers = {'content-type': 'application/x-www-form-urlencoded'}
     try:
-        response = requests.post(url, data=payload, headers=headers, timeout=10)
+        response = get_http_session().post(url, data=payload, headers=headers, timeout=10)
         if response.status_code == 200:
             return True, "تم إرسال رسالة الواتساب بنجاح في الخلفية دون فتح التطبيق!"
         else:
@@ -185,7 +198,7 @@ def send_mora_sms(phone, message, username, password, sender_name, otp_code=""):
         "otp": otp_code
     }
     try:
-        res = requests.post(url, data=payload, timeout=10)
+        res = get_http_session().post(url, data=payload, timeout=10)
         if res.status_code == 200:
             return True, "تم إرسال SMS بنجاح عبر Mora!"
         else:
@@ -452,7 +465,7 @@ st.set_page_config(
     page_title="برنامج رصد الدرجات - متوسطة الثغر النموذجية الأهلية",
     page_icon="🏫",
     layout="wide",
-    initial_sidebar_state="expanded"
+    initial_sidebar_state="collapsed"
 )
 
 # إضافة التنسيقات الجميلة الزمردية مع دعم الخط العربي Cairo والبطاقات الحديثة
@@ -473,11 +486,69 @@ html, body, [class*="css"], div, p, span, button, input, select, textarea {
     background-color: #f8fafc;
 }
 
-/* 4. تحسين شكل القائمة الجانبية (Sidebar) */
-[data-testid="stSidebar"] {
-    background-color: #ffffff !important;
-    border-left: 1px solid #e2e8f0;
-    box-shadow: -2px 0 12px rgba(0, 0, 0, 0.03);
+/* 4. إخفاء الشريط الجانبي نهائياً — كل عناصر التحكم في الأعلى */
+[data-testid="stSidebar"], [data-testid="stSidebarCollapsedControl"],
+[data-testid="collapsedControl"], section[data-testid="stSidebar"] {
+    display: none !important;
+    visibility: hidden !important;
+    width: 0 !important;
+    min-width: 0 !important;
+}
+.block-container {
+    max-width: 1440px !important;
+    padding-top: 1.2rem !important;
+    padding-bottom: 2.5rem !important;
+}
+/* شريط التنقل العلوي */
+.top-nav {
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 14px;
+    padding: 10px 16px 4px;
+    margin-bottom: 18px;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.04);
+    border-top: 4px solid #D4AF37;
+}
+div[data-testid="stRadio"] > div[role="radiogroup"] {
+    gap: 10px !important;
+    flex-wrap: wrap;
+}
+div[data-testid="stRadio"] label[data-baseweb="radio"] {
+    background: #f1f5f9;
+    border: 1px solid #e2e8f0;
+    border-radius: 999px;
+    padding: 8px 18px !important;
+    margin: 0 !important;
+    font-weight: 700;
+    transition: all 0.2s ease;
+}
+div[data-testid="stRadio"] label[data-baseweb="radio"]:hover {
+    border-color: #007A3D;
+    background: #ecfdf5;
+}
+div[data-testid="stRadio"] label[data-baseweb="radio"]:has(input:checked) {
+    background: linear-gradient(135deg, #005A2B 0%, #007A3D 100%);
+    color: #ffffff !important;
+    border-color: #005A2B;
+    box-shadow: 0 4px 12px rgba(0, 90, 43, 0.25);
+}
+div[data-testid="stRadio"] label[data-baseweb="radio"]:has(input:checked) p {
+    color: #ffffff !important;
+}
+div[data-testid="stExpander"] {
+    background: #ffffff;
+    border: 1px solid #e2e8f0 !important;
+    border-radius: 12px !important;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.03);
+}
+div[data-testid="stDataFrame"] {
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    overflow: hidden;
+}
+@media (max-width: 768px) {
+    .block-container { padding-left: 0.7rem !important; padding-right: 0.7rem !important; }
+    div[data-testid="stRadio"] label[data-baseweb="radio"] { padding: 7px 12px !important; font-size: 13px; }
 }
 
 /* 5. تحسين بطاقات الإحصائيات والمقاييس (st.metric) */
@@ -669,35 +740,37 @@ def render_signatures_card():
 ### =========================================================
 ### الشريط الجانبي وتوجيه الصفحات
 ### =========================================================
-st.sidebar.title("📌 القائمة الرئيسية")
-if supabase_ready():
-    st.sidebar.markdown('<div class="status-badge-ok">🟢 متصل بقاعدة بيانات Supabase الدائمة</div>', unsafe_allow_html=True)
-else:
-    st.sidebar.markdown('<div class="status-badge-off">🔴 غير متصل بـ Supabase (يعمل محلياً)</div>', unsafe_allow_html=True)
-
-st.sidebar.markdown("---")
-st.sidebar.subheader("📱 إعدادات البوابات والرسائل")
-
-with st.sidebar.expander("💬 إعدادات WhatsApp Direct API (إرسال تلقائي بدون فتح التطبيق)"):
-    wa_instance = st.text_input("Instance ID:", value="", key="wa_inst_inp")
-    wa_token = st.text_input("API Token:", value="", type="password", key="wa_tok_inp")
-    st.caption("💡 باستخدام هذه الإعدادات، يتم إرسال رسائل الواتساب مباشرة للطلاب في الخلفية فور الضغط على زر الإرسال بنقرة واحدة.")
-
-with st.sidebar.expander("📱 إعدادات Mora SMS"):
-    mora_user = st.text_input("اسم المستخدم / الرقم:", value="966508634881", key="mora_u")
-    mora_pass = st.text_input("كلمة المرور:", value="THA@0508634881", type="password", key="mora_p")
-    mora_sender = st.text_input("اسم المرسل المعتمد:", value="THAGHR-S", key="mora_s")
-    mora_otp = st.text_input("كود التحقق / OTP (إذا طلب):", value="", key="mora_otp_input")
-
-st.sidebar.markdown("---")
 render_saudi_header()
 
-page = st.sidebar.radio("اختر الصفحة:", [
+# ===== الشريط العلوي: حالة الاتصال + إعدادات البوابات والرسائل (منقولة من الشريط الجانبي) =====
+_top_status, _top_wa, _top_mora = st.columns([1.1, 1.45, 1.45])
+with _top_status:
+    st.markdown("**📌 القائمة الرئيسية**")
+    if supabase_ready():
+        st.markdown('<div class="status-badge-ok">🟢 متصل بقاعدة بيانات Supabase الدائمة</div>', unsafe_allow_html=True)
+    else:
+        st.markdown('<div class="status-badge-off">🔴 غير متصل بـ Supabase (يعمل محلياً)</div>', unsafe_allow_html=True)
+    st.caption("📱 إعدادات البوابات والرسائل في الأعلى")
+with _top_wa:
+    with st.expander("💬 إعدادات WhatsApp Direct API (إرسال تلقائي بدون فتح التطبيق)"):
+        wa_instance = st.text_input("Instance ID:", value="", key="wa_inst_inp")
+        wa_token = st.text_input("API Token:", value="", type="password", key="wa_tok_inp")
+        st.caption("💡 باستخدام هذه الإعدادات، يتم إرسال رسائل الواتساب مباشرة للطلاب في الخلفية فور الضغط على زر الإرسال بنقرة واحدة.")
+with _top_mora:
+    with st.expander("📱 إعدادات Mora SMS"):
+        mora_user = st.text_input("اسم المستخدم / الرقم:", value="966508634881", key="mora_u")
+        mora_pass = st.text_input("كلمة المرور:", value="THA@0508634881", type="password", key="mora_p")
+        mora_sender = st.text_input("اسم المرسل المعتمد:", value="THAGHR-S", key="mora_s")
+        mora_otp = st.text_input("كود التحقق / OTP (إذا طلب):", value="", key="mora_otp_input")
+
+st.markdown('<div class="top-nav">', unsafe_allow_html=True)
+page = st.radio("اختر الصفحة:", [
     "📝 صفحة الرصد",
     "🏫 إدارة المدرسة وتقارير أولياء الأمور",
     "🁻 طباعة التقارير والتحليلات",
     "👥 إدارة الطلاب (إضافة / حذف / نقل)"
-])
+], horizontal=True, key="main_page_nav")
+st.markdown('</div>', unsafe_allow_html=True)
 
 ### =========================================================
 ### الصفحة الأولى: صفحة الرصد (RECORDING SHEET)
@@ -790,7 +863,7 @@ if page == "📝 صفحة الرصد":
             })
         
         df_display = pd.DataFrame(table_rows)
-        st.dataframe(df_display, use_container_width=True)
+        st.dataframe(df_display, use_container_width=True, height=420, hide_index=True)
 
 ### =========================================================
 ### الصفحة الثانية: إدارة المدرسة وتقارير أولياء الأمور
@@ -896,7 +969,12 @@ elif page == "🏫 إدارة المدرسة وتقارير أولياء الأ�
 
             st.markdown("<div style='margin-bottom: 15px;'></div>", unsafe_allow_html=True)
 
-            for idx_st, item in enumerate(cat_list):
+            _limit_label = st.selectbox(
+                "عدد الطلاب المعروضين في القائمة (الإرسال الجماعي يشمل الجميع):",
+                [10, 20, 50, "الكل"], index=1, key=f"display_limit_{cat_name}")
+            _display_list = cat_list if _limit_label == "الكل" else cat_list[:int(_limit_label)]
+            st.caption(f"عرض {len(_display_list)} من {len(cat_list)} طالب")
+            for idx_st, item in enumerate(_display_list):
                 wa_manual_url = create_whatsapp_web_url(item['phone'], item['message'])
                 score_str = f"{item['score']}%" if item['is_absent'] == 0 else "غائب ⚪"
                 
@@ -995,6 +1073,7 @@ elif page == "🏫 إدارة المدرسة وتقارير أولياء الأ�
 ### الصفحة الثالثة: طباعة التقارير والتحليلات
 ### =========================================================
 elif page == "🁻 طباعة التقارير والتحليلات":
+    _px = get_px()
     st.title("🁻 مركز التقارير المطبوعة وتحليل النواتج")
     st.markdown("اختر نوع التقرير المطلوب، وقم بتخصيص الخيارات لعرض التحليلات، التصدير إلى Excel وطباعة/تصدير PDF.")
     
@@ -1300,11 +1379,11 @@ elif page == "🁻 طباعة التقارير والتحليلات":
         m_c3.metric("⚪ إجمالي الغائبين", f"{tot_abs} طالب")
         m_c4.metric("🏆 نسبة الحضور", f"{((tot_std - tot_abs)/tot_std*100):.1f}%" if tot_std > 0 else "0%")
         
-        st.dataframe(df_master, use_container_width=True)
+        st.dataframe(df_master, use_container_width=True, height=420, hide_index=True)
 
         # رسم بياني للمدرسة
         if _PLOTLY_AVAILABLE:
-            fig_school = px.histogram(
+            fig_school = _px.histogram(
                 df_master, 
                 x="الحالة", 
                 title="📊 توزيع مستويات الطلاب على مستوى المدرسة",
@@ -1316,7 +1395,7 @@ elif page == "🁻 طباعة التقارير والتحليلات":
                     "غائب ⚪": "#94a3b8"
                 }
             )
-            st.plotly_chart(fig_school, use_container_width=True)
+            st.plotly_chart(fig_school, use_container_width=True, config={'displayModeBar': False, 'scrollZoom': False})
         else:
             st.info("📊 توزيع المستويات (عادي):")
             st.bar_chart(df_master["الحالة"].value_counts())
@@ -1356,11 +1435,11 @@ elif page == "🁻 طباعة التقارير والتحليلات":
         mg2.metric("📈 متوسط درجة الصف", f"{g_avg:.1f}%")
         mg3.metric("⚪ عدد الغائبين بالصف", f"{g_abs} طالب")
 
-        st.dataframe(df_grade, use_container_width=True)
+        st.dataframe(df_grade, use_container_width=True, height=420, hide_index=True)
 
         # رسم بياني للصف
         if _PLOTLY_AVAILABLE:
-            fig_grade = px.pie(
+            fig_grade = _px.pie(
                 df_grade, 
                 names="الحالة", 
                 title=f"🎯 الرسم البياني لتوزيع المستويات في {selected_grade}",
@@ -1373,7 +1452,7 @@ elif page == "🁻 طباعة التقارير والتحليلات":
                     "غائب ⚪": "#94a3b8"
                 }
             )
-            st.plotly_chart(fig_grade, use_container_width=True)
+            st.plotly_chart(fig_grade, use_container_width=True, config={'displayModeBar': False, 'scrollZoom': False})
         else:
             st.info(f"📊 توزيع المستويات في {selected_grade}:")
             st.bar_chart(df_grade["الحالة"].value_counts())
@@ -1415,10 +1494,10 @@ elif page == "🁻 طباعة التقارير والتحليلات":
         mc2.metric("📈 متوسط الدرجة للفصل", f"{c_avg:.1f}%")
         mc3.metric("⚪ غياب الفصل", f"{c_abs} طالب")
 
-        st.dataframe(df_class, use_container_width=True)
+        st.dataframe(df_class, use_container_width=True, height=420, hide_index=True)
 
         if _PLOTLY_AVAILABLE:
-            fig_cls = px.bar(
+            fig_cls = _px.bar(
                 df_class, 
                 x="اسم الطالب", 
                 y="الدرجة", 
@@ -1431,7 +1510,7 @@ elif page == "🁻 طباعة التقارير والتحليلات":
                     "غائب ⚪": "#94a3b8"
                 }
             )
-            st.plotly_chart(fig_cls, use_container_width=True)
+            st.plotly_chart(fig_cls, use_container_width=True, config={'displayModeBar': False, 'scrollZoom': False})
         else:
             st.info(f"📊 درجات طلاب {cls_grade} - فصل ({cls_num}):")
             st.bar_chart(df_class.set_index("اسم الطالب")["الدرجة"])
@@ -1480,7 +1559,7 @@ elif page == "🁻 طباعة التقارير والتحليلات":
 
         df_outcomes = pd.DataFrame(analysis_rows)
         st.subheader("📈 جدول المقارنة الإحصائية لنواتج التعلم بين الصفوف:")
-        st.dataframe(df_outcomes, use_container_width=True)
+        st.dataframe(df_outcomes, use_container_width=True, height=420, hide_index=True)
 
         # رسم بياني لمقارنة نواتج التعلم
         chart_data = []
@@ -1496,7 +1575,7 @@ elif page == "🁻 طباعة التقارير والتحليلات":
         df_chart = pd.DataFrame(chart_data)
         if not df_chart.empty:
             if _PLOTLY_AVAILABLE:
-                fig_outcomes = px.bar(
+                fig_outcomes = _px.bar(
                     df_chart, 
                     x="الصف", 
                     y="العدد", 
@@ -1510,7 +1589,7 @@ elif page == "🁻 طباعة التقارير والتحليلات":
                         "غائبون": "#94a3b8"
                     }
                 )
-                st.plotly_chart(fig_outcomes, use_container_width=True)
+                st.plotly_chart(fig_outcomes, use_container_width=True, config={'displayModeBar': False, 'scrollZoom': False})
             else:
                 st.info("📊 مقارنة الفئات التحصيلية بين الصفوف:")
                 pivot_df = df_chart.pivot(index="الصف", columns="الفئة", values="العدد").fillna(0)
