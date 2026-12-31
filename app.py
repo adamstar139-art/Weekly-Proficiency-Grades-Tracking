@@ -541,6 +541,19 @@ div[data-testid="stExpander"] {
     border-radius: 12px !important;
     box-shadow: 0 2px 8px rgba(0,0,0,0.03);
 }
+/* إصلاح تداخل أيقونات Streamlit: لا تطبق خط Cairo/RTL على أيقونات Material */
+[data-testid="stIconMaterial"], .material-symbols-rounded,
+.material-symbols-outlined, .material-icons, span[class*="material-symbols"] {
+    font-family: 'Material Symbols Rounded', 'Material Symbols Outlined', 'Material Icons' !important;
+    direction: ltr !important;
+    text-align: center !important;
+    letter-spacing: normal !important;
+    white-space: nowrap !important;
+    overflow: hidden !important;
+    flex: 0 0 auto !important;
+}
+div[data-testid="stExpander"] summary { gap: 8px !important; }
+div[data-testid="stExpander"] summary [data-testid="stIconMaterial"] { display: none !important; }
 div[data-testid="stDataFrame"] {
     border: 1px solid #e2e8f0;
     border-radius: 12px;
@@ -752,16 +765,35 @@ with _top_status:
         st.markdown('<div class="status-badge-off">🔴 غير متصل بـ Supabase (يعمل محلياً)</div>', unsafe_allow_html=True)
     st.caption("📱 إعدادات البوابات والرسائل في الأعلى")
 with _top_wa:
-    with st.expander("💬 إعدادات WhatsApp Direct API (إرسال تلقائي بدون فتح التطبيق)"):
+    if st.button(("▲ " if st.session_state.get("show_wa_settings") else "▼ ") + "💬 إعدادات WhatsApp Direct API", key="toggle_wa_settings", use_container_width=True):
+        st.session_state["show_wa_settings"] = not st.session_state.get("show_wa_settings", False)
+    if st.session_state.get("show_wa_settings", False):
         wa_instance = st.text_input("Instance ID:", value="", key="wa_inst_inp")
         wa_token = st.text_input("API Token:", value="", type="password", key="wa_tok_inp")
         st.caption("💡 باستخدام هذه الإعدادات، يتم إرسال رسائل الواتساب مباشرة للطلاب في الخلفية فور الضغط على زر الإرسال بنقرة واحدة.")
 with _top_mora:
-    with st.expander("📱 إعدادات Mora SMS"):
+    if st.button(("▲ " if st.session_state.get("show_mora_settings") else "▼ ") + "📱 إعدادات Mora SMS", key="toggle_mora_settings", use_container_width=True):
+        st.session_state["show_mora_settings"] = not st.session_state.get("show_mora_settings", False)
+    if st.session_state.get("show_mora_settings", False):
         mora_user = st.text_input("اسم المستخدم / الرقم:", value="966508634881", key="mora_u")
         mora_pass = st.text_input("كلمة المرور:", value="THA@0508634881", type="password", key="mora_p")
         mora_sender = st.text_input("اسم المرسل المعتمد:", value="THAGHR-S", key="mora_s")
         mora_otp = st.text_input("كود التحقق / OTP (إذا طلب):", value="", key="mora_otp_input")
+
+# حفظ نسخة دائمة من قيم الإعدادات المعدّلة حتى لا تضيع عند إغلاق اللوحة
+for _panel, _keys in (("show_wa_settings", ("wa_inst_inp", "wa_tok_inp")),
+                      ("show_mora_settings", ("mora_u", "mora_p", "mora_s", "mora_otp_input"))):
+    if st.session_state.get(_panel, False):
+        for _k in _keys:
+            if _k in st.session_state:
+                st.session_state["saved_" + _k] = st.session_state[_k]
+# قيم الإعدادات متاحة دائماً حتى لو لوحتا الإعدادات مغلقتان
+wa_instance = st.session_state.get("saved_wa_inst_inp", st.session_state.get("wa_inst_inp", ""))
+wa_token = st.session_state.get("saved_wa_tok_inp", st.session_state.get("wa_tok_inp", ""))
+mora_user = st.session_state.get("saved_mora_u", st.session_state.get("mora_u", "966508634881"))
+mora_pass = st.session_state.get("saved_mora_p", st.session_state.get("mora_p", "THA@0508634881"))
+mora_sender = st.session_state.get("saved_mora_s", st.session_state.get("mora_s", "THAGHR-S"))
+mora_otp = st.session_state.get("saved_mora_otp_input", st.session_state.get("mora_otp_input", ""))
 
 st.markdown('<div class="top-nav">', unsafe_allow_html=True)
 page = st.radio("اختر الصفحة:", [
@@ -949,7 +981,9 @@ elif page == "🏫 إدارة المدرسة وتقارير أولياء الأ�
             
             col_b1, col_b2 = st.columns(2)
             with col_b1:
-                with st.expander(f"💬 إرسال واتساب جماعي في الخلفية ({len(cat_list)} طالب)"):
+                if st.button(("▲ " if st.session_state.get(f"show_bulk_wa_{cat_name}") else "▼ ") + f"💬 إرسال واتساب جماعي في الخلفية ({len(cat_list)} طالب)", key=f"toggle_bulk_wa_{cat_name}", use_container_width=True):
+                    st.session_state[f"show_bulk_wa_{cat_name}"] = not st.session_state.get(f"show_bulk_wa_{cat_name}", False)
+                if st.session_state.get(f"show_bulk_wa_{cat_name}", False):
                     st.write("سيتم إرسال الرسائل تلقائياً عبر WhatsApp Direct API دون فتح أي تطبيق.")
                     if st.button(f"⚡ إرسال واتساب جماعي لـ {cat_name}", key=f"bulk_wa_{cat_name}"):
                         with st.spinner("جاري الإرسال الجماعي عبر WhatsApp API..."):
@@ -959,7 +993,9 @@ elif page == "🏫 إدارة المدرسة وتقارير أولياء الأ�
                             st.success(f"✅ اكتملت عملية إرسال الواتساب! النجاح: {succ} | الفشل: {fail}")
             
             with col_b2:
-                with st.expander(f"🚀 إرسال SMS جماعي عبر Mora ({len(cat_list)} طالب)"):
+                if st.button(("▲ " if st.session_state.get(f"show_bulk_sms_{cat_name}") else "▼ ") + f"🚀 إرسال SMS جماعي عبر Mora ({len(cat_list)} طالب)", key=f"toggle_bulk_sms_{cat_name}", use_container_width=True):
+                    st.session_state[f"show_bulk_sms_{cat_name}"] = not st.session_state.get(f"show_bulk_sms_{cat_name}", False)
+                if st.session_state.get(f"show_bulk_sms_{cat_name}", False):
                     st.write("سيتم إرسال الرسائل النصية القصيرة تلقائياً عبر منصة Mora.")
                     if st.button(f"⚡ إرسال SMS جماعي لـ {cat_name}", key=f"bulk_sms_{cat_name}"):
                         with st.spinner("جاري الإرسال الجماعي عبر Mora SMS..."):
